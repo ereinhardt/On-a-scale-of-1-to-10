@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { rotation, OneEuroFilter } from "./la.js";
-import { download_image, extractNameFromPath, readJsonFile } from "./util.js";
+import { download_image, extractNameFromPath, getImageIndex } from "./util.js";
 import Game, { GAME_STATE } from "./game.js";
 import ImagePicker from "./image_picker.js";
 
@@ -15,7 +15,6 @@ export default class Scene {
     this.animationSpeed = 15; //how many pictures each Sec
     this.delta = 0;
     this.animationIntervall = 1 / this.animationSpeed;
-    this.json_path = "item-data/indexed_json.json";
     this.resetTimeout = 5000;
     this.lastSelectedImageBeforeReset = null;
 
@@ -83,10 +82,9 @@ export default class Scene {
     this.updateVideoScale();
 
     // 3D-Layer (Layer 1)
-    this.create3DObjects();
-
-    this.initImagePicker();
-    this.initClickDetection();
+    Promise.all([this.create3DObjects(), this.initImagePicker()]).then(() => {
+      this.initClickDetection();
+    });
 
     // Listen for resize instead of polling every frame
     this._resizeDirty = true;
@@ -94,10 +92,8 @@ export default class Scene {
       this._resizeDirty = true;
     });
 
-    // Start animation loop only after MediaPipe is fully initialized
-    this.initFaceDetection().then(() => {
-      this.renderer.setAnimationLoop(this.animate.bind(this));
-    });
+    this.renderer.setAnimationLoop(this.animate.bind(this));
+    this.initFaceDetection();
   }
 
   async initFaceDetection() {
@@ -118,7 +114,7 @@ export default class Scene {
   }
 
   async initImagePicker() {
-    const urls = await readJsonFile(this.json_path);
+    const urls = await getImageIndex();
     const queue_length = 30;
 
     const imagePicker = new ImagePicker(urls, queue_length);
@@ -148,6 +144,7 @@ export default class Scene {
         break;
 
       case GAME_STATE.ROLLING:
+        if (!this.game.currentImage) return;
         this.game.stop_rolling();
         break;
 

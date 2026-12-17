@@ -1,24 +1,24 @@
-export async function readJsonFile(path) {
-  const res = await fetch(path);
+let imageIndex;
 
-  if (!res.ok) throw Error("Could not found file at " + path);
-
-  return await res.json();
+export function getImageIndex() {
+  imageIndex ??= fetch("item-data/indexed_json.json")
+    .then((response) => {
+      if (!response.ok) throw Error("Could not load image index");
+      return response.json();
+    })
+    .catch((error) => {
+      imageIndex = null;
+      throw error;
+    });
+  return imageIndex;
 }
 
 export async function download_image(path) {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.src = path;
-
-    img.onload = () => {
-      resolve(img);
-    };
-
-    img.onerror = (err) => {
-      reject(err);
-    };
-  });
+  const img = new Image();
+  img.decoding = "async";
+  img.src = path;
+  await img.decode();
+  return img;
 }
 
 export function extractNameFromPath(path) {

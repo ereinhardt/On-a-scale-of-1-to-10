@@ -18,13 +18,13 @@
 
     <script src="./js/prevent.js" defer></script>
     <script src="./js/debug.js" type="module"></script>
-    <script src="./js/camera.js" defer type="module"></script>
     <script src="./js/global-average-overlay.js" defer type="module"></script>
     <script src="./js/stats.js" defer></script>
     <!-- Require the peer dependencies of face-landmarks-detection. -->
-    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core"></script>
-    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-landmarks-detection"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-core"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-landmarks-detection"></script>
+    <script src="./js/camera.js" type="module"></script>
 
     <title>On a scale from 1 to 10</title>
   </head>
@@ -138,7 +138,11 @@
           isOpen = true;
           document.getElementById("item-container").style.display = "none";
           overlay.style.display = "block";
-          requestAnimationFrame(() => overlay.classList.add("open"));
+          requestAnimationFrame(() => {
+            if (!isOpen) return;
+            overlay.classList.add("open");
+            overlay.dispatchEvent(new Event("overlayopen"));
+          });
           btn.textContent = "× Return to Input";
           itemsContainer.scrollTop = 0;
           resetInactivityTimer();

@@ -1,7 +1,7 @@
 import {
   extractNameFromPath,
   isPhone,
-  readJsonFile,
+  getImageIndex,
   animationQueue,
   delay,
 } from "./util.js";
@@ -14,29 +14,60 @@ const OVERLAY_NODE = document.getElementById(
   "global-average-overlay-items-container",
 );
 
-let first_run = true;
-let imageHash = [];
+const PAGE_SIZE = 40;
+let imagePaths;
+let scores;
+let orderedIds = [];
+let loadedCount = 0;
 
 // IDs of items currently being added (prevents duplicates)
 const pendingItems = new Set();
 
-function resolveItemUrl(id) {
-  const img_path = imageHash.find((str) => str.includes(id));
-  return "item-data/" + img_path.replace("**", RESOLUTION);
+function* imageFiles(data) {
+  if (typeof data === "string") yield data;
+  else if (data && typeof data === "object") {
+    for (const entry of Array.isArray(data) ? data : Object.values(data)) {
+      yield* imageFiles(entry);
+    }
+  }
 }
 
-// Flattens nested objects/arrays into a list of strings
-function flattenImages(data) {
-  if (typeof data === "string") return [data];
-  if (Array.isArray(data)) return data.flatMap(flattenImages);
-  if (typeof data === "object" && data)
-    return Object.values(data).flatMap(flattenImages);
-  return [];
+async function indexImages() {
+  const paths = new Map();
+  let deadline = performance.now() + 5;
+  for (const path of imageFiles(await getImageIndex())) {
+    const id = path.slice(path.lastIndexOf("/") + 1);
+    paths.set(id, path);
+    if (performance.now() >= deadline) {
+      await delay(0);
+      deadline = performance.now() + 5;
+    }
+  }
+  return paths;
 }
 
-function createItemBox(img, score, name, id, fadeIn = false) {
-  // Prevent duplicate items
-  if (OVERLAY_NODE.querySelector(`[data-id="${id}"]`)) return;
+function appendPage() {
+  if (!isOverlayOpen() || loadedCount >= orderedIds.length) return;
+  const fragment = document.createDocumentFragment();
+  const end = Math.min(loadedCount + PAGE_SIZE, orderedIds.length);
+  while (loadedCount < end) {
+    const id = orderedIds[loadedCount++];
+    createItemBox(id, scores[id]["global-average"], false, fragment);
+  }
+  OVERLAY_NODE.appendChild(fragment);
+  requestAnimationFrame(checkScroll);
+}
+
+function checkScroll() {
+  const { scrollTop, clientHeight, scrollHeight } = OVERLAY_NODE;
+  if (scrollTop + 2 * clientHeight >= scrollHeight) appendPage();
+}
+
+OVERLAY_NODE.addEventListener("scroll", checkScroll, { passive: true });
+
+function createItemBox(id, score, fadeIn, fragment) {
+  const img = "item-data/" + imagePaths.get(id).replace("**", RESOLUTION);
+  const name = extractNameFromPath(id);
 
   const item_box_container = document.createElement("div");
   item_box_container.classList.add("average-item-box-container");
@@ -59,6 +90,7 @@ function createItemBox(img, score, name, id, fadeIn = false) {
 
   const image_element = document.createElement("img");
   image_element.setAttribute("loading", "lazy");
+  image_element.decoding = "async";
   image_element.src = img;
 
   // Retry logic for failed images (retries: 2s, 4s, 8s, 16s, 32s = ~1min total)
@@ -86,6 +118,11 @@ function createItemBox(img, score, name, id, fadeIn = false) {
   item_box_container.appendChild(item_box_number);
   item_box_container.appendChild(item_box);
 
+  if (fragment) {
+    fragment.appendChild(item_box_container);
+    return;
+  }
+
   // Insert at correct position (ascending by score)
   const insertBefore = Array.from(OVERLAY_NODE.children).find(
     (item) => score < (parseFloat(item.dataset.score) || 0),
@@ -112,8 +149,12 @@ function createItemBox(img, score, name, id, fadeIn = false) {
 
 function ascendingOrderData(data) {
   return Object.keys(data)
-    .filter((key) => data[key]["global-average"] >= 1)
-    .sort((a, b) => data[a]["global-average"] - data[b]["global-average"]);
+    .filter((key) => data[key]["global-average"] >= 1 && imagePaths.has(key))
+    .sort(
+      (a, b) =>
+        data[a]["global-average"] - data[b]["global-average"] ||
+        a.localeCompare(b),
+    );
 }
 
 function isOverlayOpen() {
@@ -200,8 +241,8 @@ function sortFieldsByOrder() {
 let isRunning = false;
 
 // It can happen that there are so many images that loading takes longer than the interval time
-setInterval(async () => {
-  if (isRunning) return;
+async function refreshOverlay() {
+  if (isRunning || !isOverlayOpen()) return;
   isRunning = true;
 
   try {
@@ -211,28 +252,21 @@ setInterval(async () => {
     if (!response || !response.ok) {
       return;
     }
-    let fullData = await response.json();
-    let data = fullData.items || {};
+    const data = (await response.json()).items || {};
+    imagePaths ??= await indexImages();
+    if (!isOverlayOpen()) return;
+    scores = data;
+    orderedIds = ascendingOrderData(data);
 
-    if (first_run) {
-      first_run = false;
-      imageHash = flattenImages(
-        await readJsonFile("item-data/indexed_json.json"),
-      );
-
-      const images = ascendingOrderData(data);
-
-      for (const current_img of images) {
-        const current_name = extractNameFromPath(current_img);
-        const url = resolveItemUrl(current_img);
-        createItemBox(
-          url,
-          data[current_img]["global-average"],
-          current_name,
-          current_img,
-        );
-      }
+    if (!loadedCount) {
+      appendPage();
     } else {
+      loadedCount = Math.min(
+        orderedIds.length,
+        Math.max(PAGE_SIZE, loadedCount),
+      );
+      const desiredOrder = orderedIds.slice(0, loadedCount);
+      const desiredIds = new Set(desiredOrder);
       // Update scores
       const fields = document.getElementsByClassName(
         "average-item-box-container",
@@ -240,13 +274,10 @@ setInterval(async () => {
       for (let i = fields.length - 1; i >= 0; i--) {
         const field = fields[i];
         const id = field.dataset.id;
-        if (data[id]) {
+        if (!desiredIds.has(id)) {
+          field.remove();
+        } else {
           const newScore = data[id]["global-average"];
-          // Remove items with score < 1
-          if (newScore < 1) {
-            field.remove();
-            continue;
-          }
           const oldScore = parseFloat(field.dataset.score);
           if (newScore !== oldScore) {
             field.dataset.score = newScore;
@@ -257,34 +288,27 @@ setInterval(async () => {
       }
 
       // Detect and add new items
-      const currentIds = Array.from(
-        document.getElementsByClassName("average-item-box-container"),
-      ).map((f) => f.dataset.id);
-      const desiredOrder = ascendingOrderData(data);
+      const currentIds = new Set(Array.from(fields, (field) => field.dataset.id));
       const shouldAnimateAdds =
-        isOverlayOpen() && currentIds.length <= MAX_ANIMATED_ITEMS;
+        loadedCount === orderedIds.length && loadedCount <= MAX_ANIMATED_ITEMS;
 
       for (const id of desiredOrder) {
-        if (
-          !currentIds.includes(id) &&
-          !pendingItems.has(id) &&
-          data[id]["global-average"] >= 1
-        ) {
+        if (!currentIds.has(id) && !pendingItems.has(id)) {
           pendingItems.add(id); // Mark as "being added"
 
-          const current_name = extractNameFromPath(id);
-          const url = resolveItemUrl(id);
           const average = data[id]["global-average"];
 
           if (!shouldAnimateAdds) {
-            createItemBox(url, average, current_name, id, false);
+            createItemBox(id, average, false);
             pendingItems.delete(id);
             continue;
           }
 
           animationQueue.add(async () => {
-            createItemBox(url, average, current_name, id, true);
             pendingItems.delete(id);
+            if (!orderedIds.slice(0, loadedCount).includes(id)) return;
+            if (Array.from(fields).some((field) => field.dataset.id === id)) return;
+            createItemBox(id, scores[id]["global-average"], true);
             await delay(ANIMATION_DURATION_MS);
           });
         }
@@ -295,4 +319,9 @@ setInterval(async () => {
   } finally {
     isRunning = false;
   }
-}, INTERVALL_MS);
+}
+
+document
+  .getElementById("global-average-overlay")
+  .addEventListener("overlayopen", refreshOverlay);
+setInterval(refreshOverlay, INTERVALL_MS);

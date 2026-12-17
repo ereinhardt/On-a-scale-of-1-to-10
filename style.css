@@ -228,6 +228,7 @@ body.state-revealing #item-container {
 }
 
 .average-item-box-container {
+  flex-shrink: 0;
   height: var(--item-size);
   width: 100vw;
   display: flex;

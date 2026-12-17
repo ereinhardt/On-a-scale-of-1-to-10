@@ -12,12 +12,13 @@ export default class ImagePicker {
     this.urls = urls;
     this.queue_length = queue_length;
 
-    this.queue = new Array(this.queue_length).fill(0);
+    this.queue = [];
     this.cache = {};
     this.cacheKeys = [];
     this.maxCacheSize = queue_length * 2;
     this.usedSubcategories = new Set();
-    this._pendingDownloads = 0;
+    this.pending = 0;
+    this.maxParallel = 4;
   }
 
   // Extracts the main category from an item URL
@@ -80,22 +81,30 @@ export default class ImagePicker {
   }
 
   async init() {
-    for (let i = 0; i < this.queue.length; i++) {
-      const random_url = this.getRandomUrl();
-      await this.setImage(random_url, i);
+    for (let attempt = 0; attempt < this.queue_length; attempt += this.maxParallel) {
+      try {
+        await Promise.any(this.refill());
+        return;
+      } catch (error) {
+        if (attempt + this.maxParallel >= this.queue_length) throw error;
+      }
     }
   }
 
-  async setImage(url, i) {
-    let img;
+  refill() {
+    const count = Math.min(
+      this.maxParallel - this.pending,
+      this.queue_length - this.queue.length - this.pending,
+    );
+    return Array.from({ length: count }, () => this.loadNext());
+  }
 
-    if (this.cache[url]) {
-      img = this.cache[url];
-    } else {
-      try {
-        this._pendingDownloads++;
-        img = await download_image(url);
-        this._pendingDownloads--;
+  async loadNext() {
+    this.pending++;
+    try {
+      const url = this.getRandomUrl();
+      const img = await (this.cache[url] || download_image(url));
+      if (!this.cache[url]) {
         this.cache[url] = img;
         this.cacheKeys.push(url);
         // Evict oldest entries if cache is too large
@@ -103,20 +112,12 @@ export default class ImagePicker {
           const oldKey = this.cacheKeys.shift();
           delete this.cache[oldKey];
         }
-      } catch (e) {
-        this._pendingDownloads--;
-        return;
       }
+      this.queue.push(new ImageItem(url, img));
+    } finally {
+      this.pending--;
     }
-
-    if (i < 0) {
-      // Only add if queue isn't already full
-      if (this.queue.length < this.queue_length) {
-        this.queue.push(new ImageItem(url, img));
-      }
-    } else {
-      this.queue[i] = new ImageItem(url, img);
-    }
+    Promise.allSettled(this.refill());
   }
 
   nextImage() {
@@ -128,12 +129,7 @@ export default class ImagePicker {
     // Remove selected item (or first as fallback)
     const selectedItem = this.queue.splice(index >= 0 ? index : 0, 1)[0];
 
-    // Refill queue: start downloads until queue + pending reaches target
-    const needed =
-      this.queue_length - this.queue.length - this._pendingDownloads;
-    for (let i = 0; i < needed; i++) {
-      this.setImage(this.getRandomUrl(), -1);
-    }
+    Promise.allSettled(this.refill());
 
     return selectedItem;
   }
